@@ -88,9 +88,9 @@ internal fun PlayerOverflowMenu(
     song: Song?,
     onOpenDetails: () -> Unit,
     onOpenQueue: () -> Unit,
-    onAdjustLyrics: () -> Unit,
+    onOpenLyrics: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    onOpenAlbum: ((Long) -> Unit)? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
     onOpenArtist: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onFavorite: (() -> Unit)? = null,
@@ -99,8 +99,8 @@ internal fun PlayerOverflowMenu(
     miniLyricsVisible: Boolean? = null,
     onToggleMiniLyrics: (() -> Unit)? = null,
     onChooseSimilar: ((List<Song>, Int) -> Unit)? = null,
-    onInsertSimilar: (suspend (Long) -> String)? = null,
-    onStartSimilar: (suspend (Long) -> String)? = null,
+    onInsertSimilar: (suspend (Song) -> String)? = null,
+    onStartSimilar: (suspend (Song) -> String)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -120,14 +120,17 @@ internal fun PlayerOverflowMenu(
     }
     if (song == null) return
     val cloudId = song.id.toLongOrNull()?.takeIf { it > 0 }
+    val isOnline = SourceCatalog.onlineId(song.id) && song.localUri == null
+    val albumTarget = song.albumKey.takeIf(String::isNotBlank) ?: song.albumId.takeIf { it > 0 }?.toString()
+    val hasSimilar = SourceCatalog.hasSimilarSongs(song.id)
+    val shareUrl = SourceCatalog.shareUrl(song)
 
-    fun updateSimilarQueue(action: suspend (Long) -> String) {
-        val id = cloudId ?: return
-        if (updatingSimilarQueue) return
+    fun updateSimilarQueue(action: suspend (Song) -> String) {
+        if (!hasSimilar || updatingSimilarQueue) return
         updatingSimilarQueue = true
         scope.launch {
             try {
-                Toast.makeText(context, action(id), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, action(song), Toast.LENGTH_SHORT).show()
             } finally {
                 updatingSimilarQueue = false
             }
@@ -150,24 +153,27 @@ internal fun PlayerOverflowMenu(
             if (onOpenComments != null) {
                 add(PlayerMenuOption("查看歌曲评论", Icons.AutoMirrored.Rounded.Chat, onOpenComments))
             }
-            if (onOpenAlbum != null && song.albumId > 0) {
+            if (onOpenAlbum != null && albumTarget != null) {
                 val title = song.album.takeIf(String::isNotBlank)?.let { "专辑 · $it" } ?: "查看专辑"
-                add(PlayerMenuOption(title, Icons.Rounded.Album, { onOpenAlbum(song.albumId) }))
+                add(PlayerMenuOption(title, Icons.Rounded.Album, { onOpenAlbum(albumTarget) }))
             }
-            if (onOpenArtist != null && cloudId != null) {
+            if (onOpenArtist != null) {
                 val title = song.artist.takeIf(String::isNotBlank)?.let { "歌手 · $it" } ?: "查看歌手"
                 add(PlayerMenuOption(title, Icons.Rounded.Person, onOpenArtist))
             }
-            if (cloudId != null) {
+            if (hasSimilar) {
                 if (onStartSimilar != null) {
                     add(PlayerMenuOption("开始相似歌曲漫游", Icons.Rounded.Explore, { updateSimilarQueue(onStartSimilar) }, !updatingSimilarQueue))
                 }
                 if (onInsertSimilar != null) {
                     add(PlayerMenuOption("插播相似歌曲", Icons.AutoMirrored.Rounded.QueueMusic, { updateSimilarQueue(onInsertSimilar) }, !updatingSimilarQueue))
                 }
-                add(PlayerMenuOption("分享", Icons.Rounded.Share, { shareSong(context, song, cloudId) }))
             }
-            if (cloudId != null && song.localUri == null) {
+            if (shareUrl != null) {
+                add(PlayerMenuOption("分享", Icons.Rounded.Share, { shareSong(context, song, shareUrl) }))
+            }
+            if (isOnline) {
+                if (!song.id.startsWith("js:")) {
                 add(PlayerMenuOption(if (downloading) "正在获取音源" else "下载", Icons.Rounded.Download, {
                     downloading = true
                     scope.launch {
@@ -179,17 +185,22 @@ internal fun PlayerOverflowMenu(
                         }
                     }
                 }, enabled = !downloading))
+                }
                 add(PlayerMenuOption("音质 · ${playbackQuality.label}", Icons.Rounded.Tune, { showQuality = true }))
             }
             add(PlayerMenuOption("定时关闭", Icons.Rounded.AccessTime, { showTimer = true }))
         }
         val extraOptions = buildList {
-            if (cloudId != null) {
+            if (isOnline) {
                 add(PlayerMenuOption("歌曲详情", Icons.Rounded.Info, onOpenDetails))
+            }
+            if (hasSimilar) {
                 add(PlayerMenuOption("相似歌曲", Icons.Rounded.MusicNote, { showSimilarSongs = true }))
             }
             add(PlayerMenuOption("播放队列", Icons.AutoMirrored.Rounded.QueueMusic, onOpenQueue))
-            add(PlayerMenuOption("歌词延迟", Icons.Rounded.Lyrics, onAdjustLyrics))
+            if (onOpenLyrics != null) {
+                add(PlayerMenuOption("全屏歌词", Icons.Rounded.Lyrics, onOpenLyrics))
+            }
         }
 
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -234,10 +245,16 @@ internal fun PlayerOverflowMenu(
                         IconButton(onClick = { dismiss() }) { Icon(Icons.Rounded.Close, "关闭播放选项") }
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                    if (cloudId == null) {
+                    if (!isOnline) {
                         Text("本地歌曲未匹配到云端信息，仅支持部分操作",
                             color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                    } else if (cloudId == null) {
+                        SourceCatalog.source(song.id)?.let { source ->
+                            Text("当前曲目来自${source.label}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                        }
                     }
                 }
                 items(options.size) { index ->
@@ -273,8 +290,8 @@ internal fun PlayerOverflowMenu(
             showQuality = false
         })
     }
-    if (showSimilarSongs && cloudId != null) {
-        SimilarSongsSheet(cloudId, onDismiss = { showSimilarSongs = false }, onChoose = onChooseSimilar)
+    if (showSimilarSongs && hasSimilar) {
+        SimilarSongsSheet(song, onDismiss = { showSimilarSongs = false }, onChoose = onChooseSimilar)
     }
 }
 
@@ -300,11 +317,11 @@ private fun PlayerOverflowMenuRow(option: PlayerMenuOption, enabled: Boolean, on
     }
 }
 
-private fun shareSong(context: Context, song: Song, id: Long) {
+private fun shareSong(context: Context, song: Song, url: String) {
     val title = listOf(song.title, song.artist).filter(String::isNotBlank).joinToString(" · ")
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, "$title\nhttps://music.163.com/song?id=$id")
+        putExtra(Intent.EXTRA_TEXT, "$title\n$url")
     }
     runCatching { context.startActivity(Intent.createChooser(intent, "分享歌曲")) }
         .onFailure { Toast.makeText(context, "系统分享不可用", Toast.LENGTH_SHORT).show() }
@@ -342,14 +359,14 @@ private fun PlaybackQualityDialog(
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SimilarSongsSheet(id: Long, onDismiss: () -> Unit, onChoose: ((List<Song>, Int) -> Unit)?) {
-    var attempt by remember(id) { mutableIntStateOf(0) }
-    var songs by remember(id) { mutableStateOf<List<Song>?>(null) }
-    var failed by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id, attempt) {
+private fun SimilarSongsSheet(song: Song, onDismiss: () -> Unit, onChoose: ((List<Song>, Int) -> Unit)?) {
+    var attempt by remember(song.id) { mutableIntStateOf(0) }
+    var songs by remember(song.id) { mutableStateOf<List<Song>?>(null) }
+    var failed by remember(song.id) { mutableStateOf(false) }
+    LaunchedEffect(song.id, attempt) {
         failed = false
         try {
-            songs = withContext(Dispatchers.IO) { Catalog.similarSongs(id) }
+            songs = withContext(Dispatchers.IO) { SourceCatalog.similarSongs(song) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

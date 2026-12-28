@@ -19,7 +19,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-internal data class SongArtist(val id: Long, val name: String)
+internal data class SongArtist(val id: Long, val name: String, val key: String = id.toString())
 
 internal data class Song(
     val id: String,
@@ -31,27 +31,65 @@ internal data class Song(
     val artistId: Long = 0,
     val albumId: Long = 0,
     val artists: List<SongArtist> = emptyList(),
+    val artistKey: String = "",
+    val albumKey: String = "",
 ) {
     fun mediaItem(): MediaItem = MediaItem.Builder()
         .setMediaId(id)
-        .setUri(localUri ?: "yunting://song/$id")
+        .setUri(localUri?.let(Uri::parse) ?: Uri.Builder().scheme("yunting").authority("song").appendPath(id).build())
         .setMediaMetadata(
             MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
                 .setArtworkUri(cover.takeIf(String::isNotBlank)?.let(Uri::parse))
                 .setExtras(android.os.Bundle().apply {
                     putLong("artistId", artistId)
                     putLong("albumId", albumId)
+                    if (artistKey.isNotBlank()) putString("artistKey", artistKey)
+                    if (albumKey.isNotBlank()) putString("albumKey", albumKey)
                     if (artists.isNotEmpty()) {
                         putLongArray("artistIds", artists.map(SongArtist::id).toLongArray())
                         putStringArray("artistNames", artists.map(SongArtist::name).toTypedArray())
+                        putStringArray("artistKeys", artists.map(SongArtist::key).toTypedArray())
                     }
                 }).build()
         ).build()
 }
 
+internal fun List<Song>.itemKeys(): List<String> {
+    val occurrences = mutableMapOf<String, Int>()
+    return map { song ->
+        val occurrence = occurrences.getOrDefault(song.id, 0)
+        occurrences[song.id] = occurrence + 1
+        "${song.id}:$occurrence"
+    }
+}
+
 internal data class LyricLine(val timeMs: Long, val text: String, val translation: String = "")
+
+internal fun List<LyricLine>.indexAt(position: Long, delayMs: Int): Int {
+    var low = 0
+    var high = size
+    while (low < high) {
+        val middle = low + (high - low) / 2
+        if (this[middle].timeMs + delayMs <= position) low = middle + 1 else high = middle
+    }
+    return low - 1
+}
 internal data class Account(val id: Long, val name: String, val avatar: String)
-internal data class Playlist(val id: Long, val title: String, val size: Int, val cover: String = "")
+internal data class ProfileStats(val followers: Long?, val following: Long?, val level: Int?, val listenedSongs: Long?)
+internal data class ListeningCount(val song: Song, val count: Long)
+internal enum class ListeningPeriod(val apiType: Int, val responseKey: String, val label: String) {
+    History(0, "allData", "累计"),
+    Week(1, "weekData", "最近一周"),
+}
+internal data class Playlist(
+    val id: Long,
+    val title: String,
+    val size: Int,
+    val cover: String = "",
+    val route: String = "playlist/$id",
+) {
+    val isNetease: Boolean get() = id > 0 && route == "playlist/$id"
+}
 
 internal enum class PlaybackQuality(val level: String?, val label: String) {
     Default(null, "默认"),
@@ -69,10 +107,13 @@ internal enum class PlaybackQuality(val level: String?, val label: String) {
 internal fun parseSongArtists(entries: JSONArray?): List<SongArtist> =
     (0 until (entries?.length() ?: 0)).mapNotNull { index ->
         val entry = entries?.optJSONObject(index) ?: return@mapNotNull null
-        val id = entry.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
+        val id = entry.optLong("id")
+        val key = (entry.opt("key") as? String)?.trim()?.takeIf(String::isNotBlank)
+            ?: id.takeIf { it > 0 }?.toString()
+            ?: return@mapNotNull null
         val name = (entry.opt("name") as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-        SongArtist(id, name)
-    }.distinctBy(SongArtist::id)
+        SongArtist(id.coerceAtLeast(0L), name, key)
+    }.distinctBy(SongArtist::key)
 
 internal object Catalog {
     private const val origin = "https://music.163.com"
@@ -133,6 +174,36 @@ internal object Catalog {
         val id = profile.optLong("userId").takeIf { it > 0 } ?: return null
         return Account(id, profile.optString("nickname"),
             httpsUri(profile.optString("avatarUrl"))?.toString().orEmpty())
+    }
+
+    fun profileStats(id: Long): ProfileStats {
+        require(id > 0)
+        val response = request("/api/v1/user/detail/$id")
+        val profile = response.getJSONObject("profile")
+        if (profile.optLong("userId") != id) throw IOException("暂时无法读取个人资料")
+        return ProfileStats(
+            followers = profile.optLong("followeds", -1).takeIf { it >= 0 },
+            following = profile.optLong("follows", -1).takeIf { it >= 0 },
+            level = response.optInt("level", -1).takeIf { it >= 0 },
+            listenedSongs = response.optLong("listenSongs", -1).takeIf { it >= 0 },
+        )
+    }
+
+    fun listeningCounts(
+        id: Long,
+        expectedLoginCookie: String? = null,
+        period: ListeningPeriod = ListeningPeriod.History,
+    ): List<ListeningCount> {
+        require(id > 0)
+        val fields = JSONObject().put("uid", id).put("type", period.apiType)
+        val response = weapi("/weapi/v1/play/record", fields, expectedLoginCookie)
+        val entries = response.getJSONArray(period.responseKey)
+        return (0 until entries.length()).mapNotNull { index ->
+            val entry = entries.optJSONObject(index) ?: return@mapNotNull null
+            val count = entry.optLong("playCount", -1).takeIf { it >= 0 } ?: return@mapNotNull null
+            val song = entry.optJSONObject("song") ?: return@mapNotNull null
+            songs(JSONArray().put(song)).firstOrNull()?.let { ListeningCount(it, count) }
+        }.distinctBy { it.song.id }
     }
 
     fun dailyRecommendations(): List<Song> {

@@ -21,13 +21,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun PlayerArtist(song: Song, onOpen: (Long) -> Unit, modifier: Modifier = Modifier) {
-    val songId = song.id.toLongOrNull()?.takeIf { it > 0 }
+internal fun PlayerArtist(song: Song, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+    val canFetchCredits = SourceCatalog.source(song.id) in setOf(
+        MusicSourceMode.Netease, MusicSourceMode.QQ, MusicSourceMode.Kugou, MusicSourceMode.Qishui,
+    )
     val embedded = remember(song.artists) {
-        song.artists.filter { it.id > 0 && it.name.isNotBlank() }.distinctBy(SongArtist::id)
+        song.artists.filter { it.key.isNotBlank() && it.name.isNotBlank() }.distinctBy(SongArtist::key)
     }
-    val legacy = song.artistId.takeIf { it > 0 && song.artist.isNotBlank() && " / " !in song.artist }
-        ?.let { SongArtist(it, song.artist) }
+    val legacy = when {
+        song.artistKey.isNotBlank() && song.artist.isNotBlank() && " / " !in song.artist ->
+            SongArtist(0L, song.artist, song.artistKey)
+        song.artistId > 0 && song.artist.isNotBlank() && " / " !in song.artist ->
+            SongArtist(song.artistId, song.artist)
+        else -> null
+    }
     val openArtist by rememberUpdatedState(onOpen)
     var expanded by remember(song.id) { mutableStateOf(false) }
     var fetched by remember(song.id) { mutableStateOf<List<SongArtist>?>(null) }
@@ -35,30 +42,30 @@ internal fun PlayerArtist(song: Song, onOpen: (Long) -> Unit, modifier: Modifier
     var attempt by remember(song.id) { mutableIntStateOf(0) }
     val credits = embedded.ifEmpty { fetched.orEmpty() }
 
-    LaunchedEffect(songId, expanded, attempt, embedded) {
-        if (!expanded || songId == null || embedded.isNotEmpty() || fetched != null) return@LaunchedEffect
+    LaunchedEffect(song.id, expanded, attempt, embedded) {
+        if (!expanded || !canFetchCredits || embedded.isNotEmpty() || fetched != null) return@LaunchedEffect
         failed = false
-        val result = onIo { Catalog.songCredits(songId).ifEmpty { listOfNotNull(legacy) } }
+        val result = onIo { SourceCatalog.songCredits(song).ifEmpty { listOfNotNull(legacy) } }
         result.onSuccess { artists ->
             fetched = artists
             artists.singleOrNull()?.let { artist ->
                 expanded = false
-                openArtist(artist.id)
+                openArtist(artist.key)
             }
         }
         failed = result.isFailure
     }
 
     Box(modifier) {
-        val link = if (credits.isNotEmpty() || songId != null || legacy != null) {
+        val link = if (credits.isNotEmpty() || canFetchCredits || legacy != null) {
             Modifier.clickable(
                 interactionSource = null,
                 indication = null,
                 onClickLabel = "查看歌手",
                 role = Role.Button,
                 onClick = {
-                    val single = credits.singleOrNull() ?: legacy?.takeIf { credits.isEmpty() && songId == null }
-                    if (single != null) openArtist(single.id) else expanded = true
+                    val single = credits.singleOrNull() ?: legacy?.takeIf { credits.isEmpty() && !canFetchCredits }
+                    if (single != null) openArtist(single.key) else expanded = true
                 },
             )
         } else Modifier
@@ -79,7 +86,7 @@ internal fun PlayerArtist(song: Song, onOpen: (Long) -> Unit, modifier: Modifier
                         text = { Text(artist.name) },
                         onClick = {
                             expanded = false
-                            openArtist(artist.id)
+                            openArtist(artist.key)
                         },
                     )
                 }

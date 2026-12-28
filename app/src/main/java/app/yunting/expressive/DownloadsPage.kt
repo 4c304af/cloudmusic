@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -38,7 +39,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -55,11 +60,17 @@ internal fun DownloadsPage(
     var selection by remember { mutableStateOf<DownloadEntry?>(null) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var refreshRequest by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    LaunchedEffect(store) {
-        while (true) {
-            entries = store.entries()
-            delay(1_000)
+    LaunchedEffect(store, lifecycle, refreshRequest) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            do {
+                val current = store.entries()
+                entries = current
+                if (current.all { it.status == DownloadStatus.Complete || it.status == DownloadStatus.Failed }) break
+                delay(1_000)
+            } while (isActive)
         }
     }
 
@@ -69,7 +80,7 @@ internal fun DownloadsPage(
         scope.launch {
             try {
                 message = action()
-                entries = store.entries()
+                refreshRequest++
             } finally {
                 busyId = null
             }
@@ -80,17 +91,17 @@ internal fun DownloadsPage(
         PageHeading("下载管理", onBack)
         val current = entries
         when {
-            current == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            current == null -> Box(Modifier.fillMaxSize().padding(bottom = LocalFloatingDockPadding.current), contentAlignment = Alignment.Center) {
                 LoadingIndicator()
             }
-            current.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            current.isEmpty() -> Box(Modifier.fillMaxSize().padding(bottom = LocalFloatingDockPadding.current).padding(24.dp), contentAlignment = Alignment.Center) {
                 Text("暂无下载。在播放页可保存歌曲以离线收听。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             else -> {
                 val completed = current.filter { it.status == DownloadStatus.Complete }.map(DownloadEntry::song)
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp + LocalFloatingDockPadding.current),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(current, key = { it.song.id }) { entry ->

@@ -1,0 +1,13 @@
+<resources>
+    <color name="widget_background">#1D1827</color>
+    <color name="widget_surface">#292238</color>
+    <color name="widget_surface_high">#362D4A</color>
+    <color name="widget_text">#F4EEFE</color>
+    <color name="widget_secondary">#C9BFD9</color>
+    <color name="widget_accent">#D0BCFF</color>
+    <color name="widget_on_accent">#381E72</color>
+    <color name="widget_pill_bg">#3A3052</color>
+    <color name="widget_on_pill">#EADDFF</color>
+    <color name="widget_progress_track">#3D3452</color>
+    <color name="widget_stroke">#332B45</color>
+</resources>

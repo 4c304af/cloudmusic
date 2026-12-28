@@ -5,6 +5,8 @@
 
 package app.yunting.expressive
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -61,12 +64,12 @@ private enum class ArtistSection(val label: String) {
 
 @Composable
 internal fun ArtistPage(
-    id: Long,
+    id: String,
     ready: Boolean,
     now: Song?,
     onBack: () -> Unit,
-    onOpenAlbum: (Long) -> Unit,
-    onSongComments: (Long) -> Unit,
+    onOpenAlbum: (String) -> Unit,
+    onSongComments: (String) -> Unit,
     onChoose: (List<Song>, Int) -> Unit,
 ) {
     var profile by remember(id) { mutableStateOf<ArtistProfile?>(null) }
@@ -96,15 +99,16 @@ internal fun ArtistPage(
 
 @Composable
 private fun ArtistContent(
-    id: Long,
+    id: String,
     artist: ArtistProfile,
     ready: Boolean,
     now: Song?,
-    onOpenAlbum: (Long) -> Unit,
-    onSongComments: (Long) -> Unit,
+    onOpenAlbum: (String) -> Unit,
+    onSongComments: (String) -> Unit,
     onChoose: (List<Song>, Int) -> Unit,
 ) {
     var section by rememberSaveable(id) { mutableStateOf(ArtistSection.Songs) }
+    var animateSectionSwitch by remember(id) { mutableStateOf(false) }
     var albums by remember(id) { mutableStateOf<List<ArtistAlbum>>(emptyList()) }
     var nextOffset by remember(id) { mutableStateOf<Int?>(0) }
     var requestedOffset by remember(id) { mutableStateOf<Int?>(null) }
@@ -115,6 +119,12 @@ private fun ArtistContent(
     var biographyAttempt by remember(id) { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val dockPadding = LocalFloatingDockPadding.current
+    val contentOpacity = remember(id, section) { Animatable(if (animateSectionSwitch) 0f else 1f) }
+    LaunchedEffect(contentOpacity) {
+        if (contentOpacity.value < 1f) contentOpacity.animateTo(1f, tween(200))
+    }
+    val sectionContent = Modifier.fillMaxWidth().graphicsLayer { alpha = contentOpacity.value }
 
     fun loadAlbums() {
         if (requestedOffset != null) return
@@ -142,7 +152,7 @@ private fun ArtistContent(
         val offset = requestedOffset ?: return@LaunchedEffect
         try {
             val page = withContext(Dispatchers.IO) { ArtistCatalog.albums(id, offset) }
-            val merged = (albums + page.albums).distinctBy(ArtistAlbum::id)
+            val merged = (albums + page.albums).distinctBy(ArtistAlbum::key)
             nextOffset = page.nextOffset.takeIf { merged.size > albums.size }
             albums = merged
         } catch (cancelled: CancellationException) {
@@ -154,11 +164,13 @@ private fun ArtistContent(
         }
     }
 
+    val adaptiveInfo = LocalWindowAdaptiveInfo.current
+    val margin = adaptiveInfo.horizontalMargin
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+            modifier = Modifier.widthIn(max = adaptiveInfo.contentMaxWidth.coerceAtMost(960.dp)).fillMaxWidth(),
             state = listState,
-            contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = margin, top = 4.dp, end = margin, bottom = 16.dp + dockPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "artist-header") {
@@ -174,6 +186,7 @@ private fun ArtistContent(
                             selected = section == item,
                             onClick = {
                                 if (section != item) {
+                                    animateSectionSwitch = true
                                     section = item
                                     if (listState.firstVisibleItemIndex > 0) {
                                         scope.launch { listState.scrollToItem(1) }
@@ -187,32 +200,33 @@ private fun ArtistContent(
             }
             when (section) {
                 ArtistSection.Songs -> {
-                    if (artist.hotSongs.isEmpty()) item { ArtistStatus("暂无热门歌曲") }
+                    if (artist.hotSongs.isEmpty()) item { ArtistStatus("暂无热门歌曲", sectionContent) }
                     else {
-                        item { Text("热门歌曲", style = MaterialTheme.typography.titleMedium) }
+                        item { Text("热门歌曲", modifier = sectionContent, style = MaterialTheme.typography.titleMedium) }
                         itemsIndexed(artist.hotSongs, key = { _, song -> "song/${song.id}" }) { index, song ->
-                            val songId = song.id.toLongOrNull()?.takeIf { it > 0 }
-                            SongCard(
-                                song, active = song.id == now?.id, enabled = ready,
-                                onComments = songId?.let { { onSongComments(it) } },
-                            ) { onChoose(artist.hotSongs, index) }
+                            Box(sectionContent) {
+                                SongCard(
+                                    song, active = song.id == now?.id, enabled = ready,
+                                    onComments = if (SourceCatalog.hasSongComments(song.id)) ({ onSongComments(song.id) }) else null,
+                                ) { onChoose(artist.hotSongs, index) }
+                            }
                         }
                     }
                 }
                 ArtistSection.Albums -> {
-                    items(albums, key = { "album/${it.id}" }) { album ->
-                        ArtistAlbumRow(album) { onOpenAlbum(album.id) }
+                    items(albums, key = { "album/${it.key}" }) { album ->
+                        ArtistAlbumRow(album, sectionContent) { onOpenAlbum(album.key) }
                     }
                     when {
                         albumFailed -> item {
-                            ArtistStatus("暂时无法加载专辑", onRetry = ::loadAlbums)
+                            ArtistStatus("暂时无法加载专辑", sectionContent, onRetry = ::loadAlbums)
                         }
                         requestedOffset != null || nextOffset == 0 -> item {
-                            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                            LinearWavyProgressIndicator(sectionContent.padding(vertical = 12.dp))
                         }
-                        albums.isEmpty() -> item { ArtistStatus("暂无专辑") }
+                        albums.isEmpty() -> item { ArtistStatus("暂无专辑", sectionContent) }
                         nextOffset != null -> item {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Box(sectionContent, contentAlignment = Alignment.Center) {
                                 FilledTonalButton(onClick = ::loadAlbums) { Text("加载更多专辑") }
                             }
                         }
@@ -222,31 +236,31 @@ private fun ArtistContent(
                     val loaded = biography
                     val summary = loaded?.summary.orEmpty().ifBlank { artist.biography }
                     val sections = loaded?.sections.orEmpty().filterNot { it.text == summary }
-                    if (summary.isNotBlank()) item(key = "bio-summary") { ArtistBioCard("", summary) }
-                    items(sections) { entry -> ArtistBioCard(entry.title, entry.text) }
+                    if (summary.isNotBlank()) item(key = "bio-summary") { ArtistBioCard("", summary, sectionContent) }
+                    items(sections) { entry -> ArtistBioCard(entry.title, entry.text, sectionContent) }
                     when {
                         biographyFailed -> item {
-                            ArtistStatus("暂时无法加载${if (summary.isBlank()) "歌手简介" else "完整简介"}",
+                            ArtistStatus("暂时无法加载${if (summary.isBlank()) "歌手简介" else "完整简介"}", sectionContent,
                                 onRetry = { biographyAttempt++ })
                         }
                         loaded == null -> item {
-                            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                            LinearWavyProgressIndicator(sectionContent.padding(vertical = 12.dp))
                         }
-                        summary.isBlank() && sections.isEmpty() -> item { ArtistStatus("暂无公开的歌手简介") }
+                        summary.isBlank() && sections.isEmpty() -> item { ArtistStatus("暂无公开的歌手简介", sectionContent) }
                     }
                 }
                 ArtistSection.Members -> {
                     val members = (biography ?: ArtistBiography("", emptyList())).memberSections(artist.biography)
-                    items(members) { entry -> ArtistBioCard(entry.title, entry.text) }
+                    items(members) { entry -> ArtistBioCard(entry.title, entry.text, sectionContent) }
                     if (members.isEmpty()) {
                         when {
                             biographyFailed -> item {
-                                ArtistStatus("暂时无法加载成员资料", onRetry = { biographyAttempt++ })
+                                ArtistStatus("暂时无法加载成员资料", sectionContent, onRetry = { biographyAttempt++ })
                             }
                             biography == null -> item {
-                                LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                                LinearWavyProgressIndicator(sectionContent.padding(vertical = 12.dp))
                             }
-                            else -> item { ArtistStatus("暂无公开的成员资料") }
+                            else -> item { ArtistStatus("暂无公开的成员资料", sectionContent) }
                         }
                     }
                 }
@@ -256,8 +270,8 @@ private fun ArtistContent(
 }
 
 @Composable
-private fun ArtistBioCard(title: String, text: String) {
-    Card(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+private fun ArtistBioCard(title: String, text: String, modifier: Modifier) {
+    Card(shape = MaterialTheme.shapes.large, modifier = modifier) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleMedium)
             Text(text, style = MaterialTheme.typography.bodyLarge)
@@ -300,10 +314,10 @@ private fun ArtistHero(artist: ArtistProfile, ready: Boolean, onPlay: () -> Unit
 }
 
 @Composable
-private fun ArtistAlbumRow(album: ArtistAlbum, onClick: () -> Unit) {
+private fun ArtistAlbumRow(album: ArtistAlbum, modifier: Modifier, onClick: () -> Unit) {
     val subtitle = listOfNotNull(album.year?.let { "${it}年" }, album.songCount?.let { "$it 首" }).joinToString(" · ")
     Surface(onClick = onClick, shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+        color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
         ListItem(
             headlineContent = { Text(album.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             supportingContent = if (subtitle.isNotBlank()) {{ Text(subtitle) }} else null,

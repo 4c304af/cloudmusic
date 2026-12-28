@@ -1,6 +1,13 @@
 <resources>
-    <color name="widget_background">#27212E</color>
-    <color name="widget_text">#F3DEF0</color>
-    <color name="widget_secondary">#D3BFD3</color>
-    <color name="widget_accent">#E3AEED</color>
+    <color name="widget_background">#F6F2FB</color>
+    <color name="widget_surface">#EBE4F5</color>
+    <color name="widget_surface_high">#DFD5EE</color>
+    <color name="widget_text">#1D192B</color>
+    <color name="widget_secondary">#5B536D</color>
+    <color name="widget_accent">#6750A4</color>
+    <color name="widget_on_accent">#FFFFFF</color>
+    <color name="widget_pill_bg">#E8DEF8</color>
+    <color name="widget_on_pill">#211A3A</color>
+    <color name="widget_progress_track">#DCD3EB</color>
+    <color name="widget_stroke">#DDD5EA</color>
 </resources>

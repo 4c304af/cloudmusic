@@ -3,6 +3,8 @@
 package app.yunting.expressive
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +63,13 @@ import org.json.JSONObject
 private data class MusicStyle(val id: Long, val title: String, val children: List<MusicStyle> = emptyList())
 private data class StyleDetails(val cover: String, val description: String)
 private data class StyleSongs(val songs: List<Song>, val nextOffset: Int?)
+
+@Composable
+internal fun Modifier.fadeOnScreenChange(screen: Any?): Modifier {
+    val opacity = remember(screen) { Animatable(0f) }
+    LaunchedEffect(opacity) { opacity.animateTo(1f, tween(180)) }
+    return graphicsLayer { alpha = opacity.value }
+}
 
 private fun JSONArray?.styleTags(): List<MusicStyle> = List(this?.length() ?: 0) { this?.optJSONObject(it) }
     .mapNotNull { entry ->
@@ -130,8 +140,10 @@ internal fun StylesPage(onBack: () -> Unit, ready: Boolean, onChoose: (List<Song
         }
     }
 
+    val adaptiveInfo = LocalWindowAdaptiveInfo.current
+    val margin = adaptiveInfo.horizontalMargin
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+        Column(Modifier.widthIn(max = adaptiveInfo.contentMaxWidth).fillMaxSize().fadeOnScreenChange(selected)) {
             PageHeading(if (selected == 0L) "曲风" else title, ::back)
             if (selected == 0L) {
                 when {
@@ -141,11 +153,11 @@ internal fun StylesPage(onBack: () -> Unit, ready: Boolean, onChoose: (List<Song
                         loading = true
                         attempt++
                     }
-                    groups.isEmpty() -> Text("暂无曲风", Modifier.padding(16.dp))
+                    groups.isEmpty() -> Text("暂无曲风", Modifier.padding(margin))
                     else -> LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Adaptive(minSize = if (adaptiveInfo.isLargeWidthOrLarger) 180.dp else 156.dp),
                         state = gridState,
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = margin, end = margin, top = 16.dp, bottom = 16.dp + LocalFloatingDockPadding.current),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -223,7 +235,7 @@ private fun StyleDetail(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalFloatingDockPadding.current),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         details?.let { head ->

@@ -8,12 +8,18 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 
-internal data class CuratedCategory(val title: String, val cover: String)
+internal data class CuratedCategory(val title: String, val cover: String, val key: String = title)
 
 internal data class CuratedPlaylistPage(val playlists: List<Playlist>, val nextCursor: Long?)
 
 internal object CuratedCatalog {
-    suspend fun categories(): List<CuratedCategory> = withContext(Dispatchers.IO) {
+    suspend fun categories(mode: MusicSourceMode = MusicSourceMode.Netease): List<CuratedCategory> = withContext(Dispatchers.IO) {
+        when (mode) {
+            MusicSourceMode.QQ -> return@withContext QqMusicBackend.curatedCategories()
+            MusicSourceMode.Kugou -> return@withContext PlatformCatalog.kugouCuratedCategories()
+            MusicSourceMode.Netease -> Unit
+            else -> return@withContext emptyList()
+        }
         coroutineScope {
             val samples = async {
                 try {
@@ -42,7 +48,17 @@ internal object CuratedCatalog {
         }
     }
 
-    suspend fun playlists(category: String, cursor: Long): CuratedPlaylistPage = withContext(Dispatchers.IO) {
+    suspend fun playlists(
+        category: String,
+        cursor: Long,
+        mode: MusicSourceMode = MusicSourceMode.Netease,
+    ): CuratedPlaylistPage = withContext(Dispatchers.IO) {
+        when (mode) {
+            MusicSourceMode.QQ -> return@withContext QqMusicBackend.curatedPlaylists(category, cursor)
+            MusicSourceMode.Kugou -> return@withContext PlatformCatalog.kugouCuratedPlaylists(category, cursor)
+            MusicSourceMode.Netease -> Unit
+            else -> return@withContext CuratedPlaylistPage(emptyList(), null)
+        }
         val response = listResponse(category, cursor, 24)
         val playlists = parseList(response).mapNotNull { item ->
             val id = item.optLong("id")

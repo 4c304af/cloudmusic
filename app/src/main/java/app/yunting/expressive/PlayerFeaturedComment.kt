@@ -23,8 +23,8 @@ import kotlinx.coroutines.delay
 internal data class FeaturedSongComment(val author: String, val content: String)
 
 @Composable
-internal fun PlayerFeaturedComment(songId: Long?, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val id = songId?.takeIf { it > 0 }
+internal fun PlayerFeaturedComment(songId: String?, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val id = songId?.takeIf(SourceCatalog::hasSongComments)
     var comment by remember(id) { mutableStateOf<FeaturedSongComment?>(null) }
     var status by remember(id) { mutableStateOf("正在加载精选评论") }
     LaunchedEffect(id) {

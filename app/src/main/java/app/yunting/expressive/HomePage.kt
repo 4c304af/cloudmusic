@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,33 +74,78 @@ internal fun ExpressiveHomePage(
     onRefreshFeatured: () -> Unit,
     bottomContentPadding: Dp = 0.dp,
 ) {
-    val inset = Modifier.padding(horizontal = 16.dp)
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp + bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item { HomeHeader(state.account, onAccount, onSettings, inset.fillMaxWidth()) }
-        item { HomeSearchBar(inset.fillMaxWidth(), onSearch, onVoiceSearch) }
-        item { ContinueListening(state, onDaily, onSong, inset.fillMaxWidth()) }
-        if (state.discovery.isNotEmpty()) {
-            item {
-                Text("为您定制", inset, style = homeSectionStyle())
-            }
-            item {
-                HomeCarousel(state.discovery, 156.dp, Song::title, Song::cover, enabled = state.ready) { index ->
-                    onSong(state.discovery, index)
+    val adaptiveInfo = LocalWindowAdaptiveInfo.current
+    val margin = adaptiveInfo.horizontalMargin
+    val inset = Modifier.padding(horizontal = margin)
+    val netease = state.sourceMode == MusicSourceMode.Netease
+    val discover = if (state.sourceMode != MusicSourceMode.Imported) onDaily else onSearch
+    val verifiedPlatform = if (!netease && state.platformAccount?.loggedIn == true && state.platformAccount.verified) {
+        state.platformAccount
+    } else null
+    val platformName = verifiedPlatform?.name?.ifBlank { state.sourceMode.label }
+    val platformAvatar = verifiedPlatform?.avatar.orEmpty()
+    val twoColumn = adaptiveInfo.isMediumWidthOrLarger || adaptiveInfo.isCompactHeight
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier.widthIn(max = if (adaptiveInfo.isExtraLargeWidth) 1600.dp else 1440.dp).fillMaxSize(),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp + bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(if (adaptiveInfo.isMediumWidthOrLarger) 18.dp else 14.dp),
+        ) {
+            if (twoColumn) {
+                item {
+                    Row(inset.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(adaptiveInfo.paneSpacing),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        HomeHeader(state.account.takeIf { netease }, platformName, platformAvatar, onAccount, onSettings, Modifier.weight(1f))
+                        HomeSearchBar(Modifier.weight(1f), onSearch, onVoiceSearch)
+                    }
                 }
-            }
-        }
-        item { Text("专属精选", inset, style = homeSectionStyle()) }
-        item {
-            if (state.featuredPicks.isNotEmpty()) {
-                HomeCarousel(state.featuredPicks, 140.dp, FeaturedPick::title, FeaturedPick::cover) { index ->
-                    onFeatured(state.featuredPicks[index])
+                item {
+                    Row(inset.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(adaptiveInfo.paneSpacing)) {
+                        ContinueListening(state, discover, onSong, Modifier.weight(1f))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            if (state.discovery.isNotEmpty()) {
+                                Text(if (netease) "为您定制" else "发现音乐", style = homeSectionStyle())
+                                HomeCarousel(state.discovery, 156.dp, Song::title, Song::cover,
+                                    enabled = state.ready, horizontalPadding = 0.dp) { index ->
+                                    onSong(state.discovery, index)
+                                }
+                            }
+                            Text(if (netease) "专属精选" else "精选内容", style = homeSectionStyle())
+                            if (state.featuredPicks.isNotEmpty()) {
+                                HomeCarousel(state.featuredPicks, 140.dp, FeaturedPick::title, FeaturedPick::cover,
+                                    horizontalPadding = 0.dp) { index -> onFeatured(state.featuredPicks[index]) }
+                            } else {
+                                FeaturedStatus(state, onAccount, onRefreshFeatured, onSearch, Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
                 }
             } else {
-                FeaturedStatus(state, onAccount, onRefreshFeatured, inset.fillMaxWidth())
+                item { HomeHeader(state.account.takeIf { netease }, platformName, platformAvatar, onAccount, onSettings, inset.fillMaxWidth()) }
+                item { HomeSearchBar(inset.fillMaxWidth(), onSearch, onVoiceSearch) }
+                item { ContinueListening(state, discover, onSong, inset.fillMaxWidth()) }
+                if (state.discovery.isNotEmpty()) {
+                    item {
+                        Text(if (netease) "为您定制" else "发现音乐", inset, style = homeSectionStyle())
+                    }
+                    item {
+                        HomeCarousel(state.discovery, 156.dp, Song::title, Song::cover,
+                            enabled = state.ready, horizontalPadding = margin) { index ->
+                            onSong(state.discovery, index)
+                        }
+                    }
+                }
+                item { Text(if (netease) "专属精选" else "精选内容", inset, style = homeSectionStyle()) }
+                item {
+                    if (state.featuredPicks.isNotEmpty()) {
+                        HomeCarousel(state.featuredPicks, 140.dp, FeaturedPick::title, FeaturedPick::cover,
+                            horizontalPadding = margin) { index ->
+                            onFeatured(state.featuredPicks[index])
+                        }
+                    } else {
+                        FeaturedStatus(state, onAccount, onRefreshFeatured, onSearch, inset.fillMaxWidth())
+                    }
+                }
             }
         }
     }
@@ -184,26 +230,35 @@ private fun RecentSongs(state: PlayerState, onSong: (List<Song>, Int) -> Unit, m
 }
 
 @Composable
-private fun HomeHeader(account: Account?, onAccount: () -> Unit, onSettings: () -> Unit, modifier: Modifier) {
+private fun HomeHeader(
+    account: Account?,
+    platformName: String?,
+    platformAvatar: String,
+    onAccount: () -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier,
+) {
     BoxWithConstraints(modifier) {
         val compact = maxWidth < 320.dp
         val buttonSize = if (compact) 48.dp else 56.dp
-        val name = account?.name?.takeIf(String::isNotBlank)
+        val name = account?.name?.takeIf(String::isNotBlank) ?: platformName?.takeIf(String::isNotBlank)
+        val avatar = account?.avatar?.takeIf(String::isNotBlank) ?: platformAvatar.takeIf(String::isNotBlank)
+        val signedIn = account != null || platformName != null
         Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (account == null) {
+            if (!signedIn) {
                 FilledTonalIconButton(onClick = onAccount, modifier = Modifier.size(buttonSize)) {
-                    Icon(Icons.Rounded.Person, "登录网易云音乐")
+                    Icon(Icons.Rounded.Person, "账号")
                 }
             } else {
                 FilledTonalIconButton(
                     onClick = onAccount,
                     modifier = Modifier.size(buttonSize).semantics { contentDescription = "个人中心" },
                 ) {
-                    if (account.avatar.isBlank()) {
+                    if (avatar == null) {
                         Icon(Icons.Rounded.Person, null)
                     } else {
-                        Cover(account.avatar, Modifier.size(buttonSize), radius = 28, emptyIcon = Icons.Rounded.Person)
+                        Cover(avatar, Modifier.size(buttonSize), radius = 28, emptyIcon = Icons.Rounded.Person)
                     }
                 }
             }
@@ -245,12 +300,15 @@ private fun HomeSearchBar(modifier: Modifier, onSearch: () -> Unit, onVoiceSearc
 private fun DailyCard(state: PlayerState, onOpen: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val day = LocalDate.now()
+    val netease = state.sourceMode == MusicSourceMode.Netease
     val status = when {
+        state.sourceMode == MusicSourceMode.Imported -> "搜索歌曲，开始收听"
         state.discovering -> "正在加载"
-        state.account == null -> "登录查看推荐"
+        netease && state.account == null -> "登录查看推荐"
         state.discoveryError != null -> state.discoveryError
-        state.discovery.isEmpty() -> "暂无推荐歌曲"
-        else -> "${day.monthValue}月${day.dayOfMonth}日 · ${state.discovery.size}\u00a0首"
+        state.discovery.isEmpty() -> if (netease) "暂无推荐歌曲" else "点击刷新发现音乐"
+        netease -> "${day.monthValue}月${day.dayOfMonth}日 · ${state.discovery.size}\u00a0首"
+        else -> "${state.sourceMode.label}热门 · ${state.discovery.size}\u00a0首"
     }
     Card(onClick = onOpen, modifier = modifier.heightIn(min = 176.dp), shape = RoundedCornerShape(32.dp),
         colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurface)) {
@@ -262,11 +320,13 @@ private fun DailyCard(state: PlayerState, onOpen: () -> Unit, modifier: Modifier
                 Surface(modifier = Modifier.fillMaxWidth().height(76.dp), shape = RoundedCornerShape(20.dp),
                     color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.CalendarToday, null, Modifier.size(28.dp))
+                        Icon(if (netease) Icons.Rounded.CalendarToday else Icons.Rounded.Search,
+                            null, Modifier.size(28.dp))
                     }
                 }
             }
-            Text("今日为你推荐", style = MaterialTheme.typography.titleMedium)
+            Text(if (netease) "今日为你推荐" else "${state.sourceMode.label} · 发现音乐",
+                style = MaterialTheme.typography.titleMedium)
             Text(status, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (state.discovering) {
                 LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp),
@@ -277,20 +337,30 @@ private fun DailyCard(state: PlayerState, onOpen: () -> Unit, modifier: Modifier
 }
 
 @Composable
-private fun FeaturedStatus(state: PlayerState, onAccount: () -> Unit, onRetry: () -> Unit, modifier: Modifier) {
+private fun FeaturedStatus(state: PlayerState, onAccount: () -> Unit, onRetry: () -> Unit,
+    onSearch: () -> Unit, modifier: Modifier) {
+    val supportsFeatured = state.sourceMode in setOf(MusicSourceMode.Netease, MusicSourceMode.QQ, MusicSourceMode.Kugou)
     Surface(modifier, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when {
+                !supportsFeatured -> {
+                    Text("当前模式暂无精选内容，可通过搜索开始听歌", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = onSearch) { Text("搜索音乐") }
+                }
                 state.loadingFeatured -> {
-                    Text("正在加载专属精选", style = MaterialTheme.typography.bodyMedium)
+                    Text(if (state.sourceMode == MusicSourceMode.Netease) "正在加载专属精选" else "正在加载精选内容",
+                        style = MaterialTheme.typography.bodyMedium)
                     LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
-                state.account == null -> TextButton(onClick = onAccount) { Text("登录查看专属精选") }
+                state.sourceMode == MusicSourceMode.Netease && state.account == null ->
+                    TextButton(onClick = onAccount) { Text("登录查看专属精选") }
                 state.featuredError -> {
-                    Text("暂时无法加载专属精选", style = MaterialTheme.typography.bodyMedium)
+                    Text(if (state.sourceMode == MusicSourceMode.Netease) "暂时无法加载专属精选" else "暂时无法加载精选内容",
+                        style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = onRetry) { Text("重试") }
                 }
-                else -> Text("暂无专属精选", style = MaterialTheme.typography.bodyMedium)
+                else -> Text(if (state.sourceMode == MusicSourceMode.Netease) "暂无专属精选" else "暂无精选内容",
+                    style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -303,6 +373,7 @@ private fun <T> HomeCarousel(
     title: (T) -> String,
     cover: (T) -> String,
     enabled: Boolean = true,
+    horizontalPadding: Dp = 16.dp,
     onOpen: (Int) -> Unit,
 ) {
     val carousel = rememberCarouselState { minOf(4, entries.size) }
@@ -314,7 +385,7 @@ private fun <T> HomeCarousel(
         preferredItemWidth = 216.dp,
         modifier = Modifier.fillMaxWidth().height(height + extraHeight),
         itemSpacing = 8.dp,
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        contentPadding = PaddingValues(horizontal = horizontalPadding),
     ) { index ->
         val entry = entries.getOrNull(index) ?: return@HorizontalMultiBrowseCarousel
         val label = title(entry)

@@ -1,5 +1,14 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="180dp" android:minHeight="96dp" android:targetCellWidth="4" android:targetCellHeight="2"
-    android:resizeMode="horizontal|vertical" android:updatePeriodMillis="0"
-    android:initialLayout="@layout/recent_playback_widget" android:previewLayout="@layout/recent_playback_widget"
-    android:previewImage="@drawable/yunting_icon" android:widgetCategory="home_screen" />
+    android:minWidth="220dp"
+    android:minHeight="112dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="96dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0"
+    android:description="@string/recent_widget_desc"
+    android:initialLayout="@layout/recent_playback_widget"
+    android:previewLayout="@layout/preview_recent_playback_widget"
+    android:previewImage="@drawable/widget_preview_recent"
+    android:widgetCategory="home_screen" />

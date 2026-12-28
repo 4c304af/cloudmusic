@@ -358,7 +358,7 @@ private fun PlaylistContents(
 private fun ManageList(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp + LocalFloatingDockPadding.current),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )

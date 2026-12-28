@@ -21,6 +21,7 @@ internal data class ArtistAlbum(
     val cover: String,
     val year: Int?,
     val songCount: Int?,
+    val key: String = id.toString(),
 )
 
 internal data class ArtistAlbumPage(val albums: List<ArtistAlbum>, val nextOffset: Int?)
@@ -89,6 +90,27 @@ private fun String.numberedMemberSection(): ArtistBioSection? = numberedMemberRo
 }
 
 internal object ArtistCatalog {
+    fun profile(key: String): ArtistProfile = when {
+        key.startsWith("qq:") -> QqMusicBackend.artistProfile(key.removePrefix("qq:"))
+        key.startsWith("kugou:") -> PlatformCatalog.kugouArtistProfile(key.removePrefix("kugou:"))
+        key.startsWith("qishui:") -> QishuiMusicBackend.artistProfile(key.removePrefix("qishui:"))
+        else -> profile(key.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("歌手编号无效"))
+    }
+
+    fun albums(key: String, offset: Int): ArtistAlbumPage = when {
+        key.startsWith("qq:") -> QqMusicBackend.artistAlbums(key.removePrefix("qq:"), offset)
+        key.startsWith("kugou:") -> PlatformCatalog.kugouArtistAlbums(key.removePrefix("kugou:"), offset)
+        key.startsWith("qishui:") -> ArtistAlbumPage(emptyList(), null)
+        else -> albums(key.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("歌手编号无效"), offset)
+    }
+
+    fun biography(key: String): ArtistBiography = when {
+        key.startsWith("qq:") -> QqMusicBackend.artistBiography(key.removePrefix("qq:"))
+        key.startsWith("kugou:") -> PlatformCatalog.kugouArtistBiography(key.removePrefix("kugou:"))
+        key.startsWith("qishui:") -> ArtistBiography("", emptyList())
+        else -> biography(key.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("歌手编号无效"))
+    }
+
     fun profile(id: Long): ArtistProfile {
         val response = Catalog.request("/api/artist/$id")
         val artist = response.optJSONObject("artist") ?: throw IOException("歌手资料缺失")

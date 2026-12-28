@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,20 +30,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
@@ -106,31 +111,97 @@ internal fun PlayerColorTheme(artworkUrl: String?, content: @Composable () -> Un
     val settings = remember(context) { context.getSharedPreferences("library", Context.MODE_PRIVATE) }
     val source = rememberPlaybackColorSource(settings)
     val url = artworkUrl?.takeIf { source == PlaybackColorSource.Cover && it.isNotBlank() }
-    val seed = when {
-        url != null -> key(url) {
-            val initial = remember(url) { coverColors.get(url) }
-            produceState(initial) {
-                if (initial == null) {
-                    value = withContext(Dispatchers.IO) {
-                        CoverCache.load(url)?.let { bitmap ->
-                            runCatching { coverColor(bitmap) }.getOrNull()?.also { color -> coverColors.put(url, color) }
-                        }
-                    }
-                }
-            }.value
+    val cachedSeed = remember(url) { url?.let(coverColors::get) }
+    var lastCoverSeed by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(url) {
+        if (url == null) return@LaunchedEffect
+        val color = cachedSeed ?: withContext(Dispatchers.IO) {
+            try {
+                CoverCache.load(url)?.let(::coverColor)?.also { coverColors.put(url, it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         }
+        if (color != null) lastCoverSeed = color
+    }
+    val coverSeed = if (source == PlaybackColorSource.Cover) cachedSeed ?: lastCoverSeed else null
+    val seed = when {
+        coverSeed != null -> coverSeed
         Build.VERSION.SDK_INT in Build.VERSION_CODES.O_MR1 until Build.VERSION_CODES.S ->
             rememberWallpaperColor(context)
         else -> null
     }
     val base = MaterialTheme.colorScheme
     val dark = isSystemInDarkTheme()
-    val scheme = remember(base, dark, seed) {
+    val target = remember(base, dark, seed) {
         if (seed == null) base else coverColorScheme(base, dark, seed)
+    }
+    var scheme by remember(dark) { mutableStateOf(target) }
+    LaunchedEffect(target) {
+        val start = scheme
+        if (start !== target) {
+            Animatable(0f).animateTo(1f, tween(durationMillis = 360)) {
+                scheme = blendPlaybackColors(start, target, value)
+            }
+            scheme = target
+        }
     }
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = scheme.background, contentColor = scheme.onBackground, content = content)
     }
+}
+
+private fun blendPlaybackColors(start: ColorScheme, end: ColorScheme, fraction: Float): ColorScheme {
+    if (fraction <= 0f) return start
+    if (fraction >= 1f) return end
+    fun mix(from: Color, to: Color) = lerp(from, to, fraction)
+    return end.copy(
+        primary = mix(start.primary, end.primary),
+        onPrimary = mix(start.onPrimary, end.onPrimary),
+        primaryContainer = mix(start.primaryContainer, end.primaryContainer),
+        onPrimaryContainer = mix(start.onPrimaryContainer, end.onPrimaryContainer),
+        inversePrimary = mix(start.inversePrimary, end.inversePrimary),
+        primaryFixed = mix(start.primaryFixed, end.primaryFixed),
+        primaryFixedDim = mix(start.primaryFixedDim, end.primaryFixedDim),
+        onPrimaryFixed = mix(start.onPrimaryFixed, end.onPrimaryFixed),
+        onPrimaryFixedVariant = mix(start.onPrimaryFixedVariant, end.onPrimaryFixedVariant),
+        secondary = mix(start.secondary, end.secondary),
+        onSecondary = mix(start.onSecondary, end.onSecondary),
+        secondaryContainer = mix(start.secondaryContainer, end.secondaryContainer),
+        onSecondaryContainer = mix(start.onSecondaryContainer, end.onSecondaryContainer),
+        secondaryFixed = mix(start.secondaryFixed, end.secondaryFixed),
+        secondaryFixedDim = mix(start.secondaryFixedDim, end.secondaryFixedDim),
+        onSecondaryFixed = mix(start.onSecondaryFixed, end.onSecondaryFixed),
+        onSecondaryFixedVariant = mix(start.onSecondaryFixedVariant, end.onSecondaryFixedVariant),
+        tertiary = mix(start.tertiary, end.tertiary),
+        onTertiary = mix(start.onTertiary, end.onTertiary),
+        tertiaryContainer = mix(start.tertiaryContainer, end.tertiaryContainer),
+        onTertiaryContainer = mix(start.onTertiaryContainer, end.onTertiaryContainer),
+        tertiaryFixed = mix(start.tertiaryFixed, end.tertiaryFixed),
+        tertiaryFixedDim = mix(start.tertiaryFixedDim, end.tertiaryFixedDim),
+        onTertiaryFixed = mix(start.onTertiaryFixed, end.onTertiaryFixed),
+        onTertiaryFixedVariant = mix(start.onTertiaryFixedVariant, end.onTertiaryFixedVariant),
+        background = mix(start.background, end.background),
+        onBackground = mix(start.onBackground, end.onBackground),
+        surface = mix(start.surface, end.surface),
+        onSurface = mix(start.onSurface, end.onSurface),
+        surfaceVariant = mix(start.surfaceVariant, end.surfaceVariant),
+        onSurfaceVariant = mix(start.onSurfaceVariant, end.onSurfaceVariant),
+        surfaceTint = mix(start.surfaceTint, end.surfaceTint),
+        surfaceBright = mix(start.surfaceBright, end.surfaceBright),
+        surfaceDim = mix(start.surfaceDim, end.surfaceDim),
+        surfaceContainerLowest = mix(start.surfaceContainerLowest, end.surfaceContainerLowest),
+        surfaceContainerLow = mix(start.surfaceContainerLow, end.surfaceContainerLow),
+        surfaceContainer = mix(start.surfaceContainer, end.surfaceContainer),
+        surfaceContainerHigh = mix(start.surfaceContainerHigh, end.surfaceContainerHigh),
+        surfaceContainerHighest = mix(start.surfaceContainerHighest, end.surfaceContainerHighest),
+        inverseSurface = mix(start.inverseSurface, end.inverseSurface),
+        inverseOnSurface = mix(start.inverseOnSurface, end.inverseOnSurface),
+        outline = mix(start.outline, end.outline),
+        outlineVariant = mix(start.outlineVariant, end.outlineVariant),
+    )
 }
 
 @RequiresApi(Build.VERSION_CODES.O_MR1)

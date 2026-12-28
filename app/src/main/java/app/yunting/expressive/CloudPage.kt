@@ -5,6 +5,13 @@ package app.yunting.expressive
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,7 +85,7 @@ internal fun CloudPage(
     Column(Modifier.fillMaxSize()) {
         if (account == null) {
             PageHeading("音乐云盘", onBack)
-            Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(bottom = LocalFloatingDockPadding.current).padding(16.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("登录后查看你的云盘歌曲", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Button(onClick = onLogin) { Text("登录网易云音乐") }
@@ -192,12 +199,18 @@ private fun CloudSongs(accountId: Long, ready: Boolean, onBack: () -> Unit, onCh
     val queue = remember(visibleTracks) { visibleTracks.map(CloudTrack::song) }
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp + LocalFloatingDockPadding.current),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (searchOpen) item {
-            OutlinedTextField(value = query, onValueChange = { query = it },
-                label = { Text("搜索歌名、歌手或专辑") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        item(key = "cloud-search") {
+            AnimatedVisibility(
+                visible = searchOpen,
+                enter = fadeIn(tween(160)) + expandVertically(tween(180), expandFrom = Alignment.Top),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Top),
+            ) {
+                OutlinedTextField(value = query, onValueChange = { query = it },
+                    label = { Text("搜索歌名、歌手或专辑") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
         }
         batch?.let { loaded ->
             item {
@@ -366,7 +379,10 @@ private fun CloudMatchDialog(
         onDismissRequest = { if (!updating) onDismiss() },
         title = { Text("重新匹配云盘歌曲") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.animateContentSize(tween(180)).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(track.song.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (selected != null) {
                     Text("匹配到「${selected?.title}」？")

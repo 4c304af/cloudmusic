@@ -1,10 +1,16 @@
 <resources>
     <string name="app_name">云听</string>
+    <string name="media_channel_name">云听正在播放</string>
     <string name="playback_widget_name">云听播放控制</string>
     <string name="lyrics_widget_name">云听当前歌词</string>
     <string name="recent_widget_name">云听最近播放</string>
+    <string name="playback_widget_desc">显示封面、歌词、进度条和快捷播放控制</string>
+    <string name="lyrics_widget_desc">大字号展示当前播放歌词与翻译</string>
+    <string name="recent_widget_desc">快速查看最近播放的三首歌曲</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#FAF8FE</item>
         <item name="android:colorAccent">#32226F</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowTranslucentNavigation">true</item>
     </style>
 </resources>

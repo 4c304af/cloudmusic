@@ -3,6 +3,8 @@
 package app.yunting.expressive
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -69,14 +72,107 @@ private val commentDate = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(Zon
 private const val COMMENT_BATCH_SIZE = 20
 
 @Composable
-internal fun CommentsPage(kind: String, id: Long, onBack: () -> Unit, onProfile: (Long) -> Unit) {
+internal fun SongCommentsPage(
+    songId: String,
+    onBack: () -> Unit,
+    bottomContentPadding: Dp,
+    onProfile: (Long) -> Unit,
+) {
+    val neteaseId = songId.toLongOrNull()?.takeIf { it > 0 }
+    if (neteaseId != null) {
+        CommentsPage("R_SO_4_", neteaseId, onBack, bottomContentPadding, onProfile)
+        return
+    }
+    val adaptiveInfo = LocalWindowAdaptiveInfo.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = adaptiveInfo.contentMaxWidth.coerceAtMost(840.dp)).fillMaxSize()) {
+            key(songId) {
+                var recent by remember { mutableStateOf(emptyList<Comment>()) }
+                var popular by remember { mutableStateOf(emptyList<Comment>()) }
+                var total by remember { mutableIntStateOf(0) }
+                var cursor by remember { mutableStateOf<String?>("") }
+                var loading by remember { mutableStateOf(true) }
+                var error by remember { mutableStateOf(false) }
+                var request by remember { mutableIntStateOf(0) }
+                val listState = rememberLazyListState()
+
+                fun loadMore() {
+                    if (loading || cursor == null) return
+                    loading = true
+                    error = false
+                    request++
+                }
+
+                LaunchedEffect(request) {
+                    val currentCursor = cursor ?: return@LaunchedEffect
+                    try {
+                        val batch = withContext(Dispatchers.IO) {
+                            SourceCatalog.songComments(songId, COMMENT_BATCH_SIZE, currentCursor.ifBlank { null })
+                        }
+                        if (currentCursor.isBlank()) popular = batch.popular.mapIndexed { i, item -> item.toComment(i + 1L) }
+                        val offsetBase = recent.size.toLong() + 100_000L
+                        recent = (recent + batch.recent.mapIndexed { i, item -> item.toComment(offsetBase + i) }).distinctBy(Comment::id)
+                        if (currentCursor.isBlank() || batch.total > 0) total = batch.total
+                        cursor = batch.nextCursor
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (_: Exception) {
+                        error = true
+                    } finally {
+                        loading = false
+                    }
+                }
+
+                PageHeading(if (total > 0) "歌曲评论 · $total" else "歌曲评论", onBack = onBack)
+                CommentList(
+                    recent = recent,
+                    popular = popular,
+                    loading = loading,
+                    error = error,
+                    hasMore = cursor != null,
+                    onLoadMore = ::loadMore,
+                    onProfile = {},
+                    onReplies = null,
+                    modifier = Modifier.weight(1f),
+                    state = listState,
+                    bottomContentPadding = bottomContentPadding,
+                )
+            }
+        }
+    }
+}
+
+private fun SourceSongComment.toComment(fallbackId: Long): Comment {
+    val numericId = id.toLongOrNull()?.takeIf { it > 0 } ?: (id.hashCode().toLong() shl 16) xor fallbackId
+    val formattedDate = timeMs.takeIf { it > 0 }?.let { commentDate.format(Instant.ofEpochMilli(it)) }.orEmpty()
+    return Comment(
+        id = numericId,
+        authorId = 0L,
+        author = author,
+        avatar = avatar,
+        content = content,
+        date = formattedDate,
+        likes = likes,
+        quote = quote,
+    )
+}
+
+@Composable
+internal fun CommentsPage(
+    kind: String,
+    id: Long,
+    onBack: () -> Unit,
+    bottomContentPadding: Dp,
+    onProfile: (Long) -> Unit,
+) {
     var replyParent by rememberSaveable(kind, id) { mutableStateOf<Long?>(null) }
     val back: () -> Unit = {
         if (replyParent == null) onBack() else replyParent = null
     }
     BackHandler(enabled = replyParent != null, onBack = back)
+    val adaptiveInfo = LocalWindowAdaptiveInfo.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+        Column(Modifier.widthIn(max = adaptiveInfo.contentMaxWidth.coerceAtMost(840.dp)).fillMaxSize()) {
             key(kind, id) {
                 var recent by remember { mutableStateOf(emptyList<Comment>()) }
                 var popular by remember { mutableStateOf(emptyList<Comment>()) }
@@ -111,21 +207,31 @@ internal fun CommentsPage(kind: String, id: Long, onBack: () -> Unit, onProfile:
                     }
                 }
 
-                val parentId = replyParent
-                if (parentId != null) {
-                    ReplyList(
-                        kind, id, parentId, (popular + recent).firstOrNull { it.id == parentId },
-                        back, onProfile,
-                    )
-                } else {
-                    val heading = if (kind == "R_SO_4_") "歌曲评论" else "评论"
-                    PageHeading(if (total > 0) "$heading · $total" else heading, onBack)
-                    CommentList(
-                        recent, popular, loading, error, offset != null, ::loadMore, onProfile,
-                        onReplies = { replyParent = it },
-                        modifier = Modifier.weight(1f),
-                        state = listState,
-                    )
+                Crossfade(targetState = replyParent, animationSpec = tween(200), label = "comment replies") { parentId ->
+                    if (parentId != null) {
+                        ReplyList(
+                            kind, id, parentId, (popular + recent).firstOrNull { it.id == parentId },
+                            onBack = { if (replyParent == parentId) back() },
+                            onProfile = { if (replyParent == parentId) onProfile(it) },
+                            bottomContentPadding = bottomContentPadding,
+                            active = replyParent == parentId,
+                        )
+                    } else {
+                        Column(Modifier.fillMaxSize()) {
+                            val heading = if (kind == "R_SO_4_") "歌曲评论" else "评论"
+                            PageHeading(if (total > 0) "$heading · $total" else heading,
+                                onBack = { if (replyParent == null) onBack() })
+                            CommentList(
+                                recent, popular, loading, error, offset != null,
+                                onLoadMore = { if (replyParent == null) loadMore() },
+                                onProfile = { if (replyParent == null) onProfile(it) },
+                                onReplies = { if (replyParent == null) replyParent = it },
+                                modifier = Modifier.weight(1f),
+                                state = listState,
+                                bottomContentPadding = bottomContentPadding,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -141,9 +247,10 @@ private fun CommentList(
     hasMore: Boolean,
     onLoadMore: () -> Unit,
     onProfile: (Long) -> Unit,
-    onReplies: (Long) -> Unit,
+    onReplies: ((Long) -> Unit)?,
     modifier: Modifier,
     state: androidx.compose.foundation.lazy.LazyListState,
+    bottomContentPadding: Dp,
 ) {
     val visibleRecent = remember(recent, popular) {
         val shown = popular.mapTo(mutableSetOf(), Comment::id)
@@ -152,7 +259,7 @@ private fun CommentList(
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         state = state,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp + bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (popular.isNotEmpty()) {
@@ -185,6 +292,8 @@ private fun ReplyList(
     parent: Comment?,
     onBack: () -> Unit,
     onProfile: (Long) -> Unit,
+    bottomContentPadding: Dp,
+    active: Boolean,
 ) {
     key(parentId) {
         var replies by remember { mutableStateOf(emptyList<Comment>()) }
@@ -195,7 +304,7 @@ private fun ReplyList(
         var request by remember { mutableIntStateOf(0) }
 
         fun loadMore() {
-            if (loading || time == null) return
+            if (!active || loading || time == null) return
             loading = true
             error = false
             request++
@@ -221,7 +330,7 @@ private fun ReplyList(
             PageHeading(if (total > 0) "回复 · $total" else "回复", onBack)
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp + bottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 parent?.let { item { CommentCard(it, onProfile) } }
@@ -309,13 +418,20 @@ private suspend fun fetchComments(kind: String, id: Long, offset: Int): CommentB
     )
 }
 
-internal suspend fun fetchFeaturedSongComment(id: Long): FeaturedSongComment? = withContext(Dispatchers.IO) {
-    require(id > 0)
-    val hotComments = requestComments("R_SO_4_", id, limit = 1, offset = 0).optJSONArray("hotComments")
-    parseComments(hotComments).firstOrNull()?.let { comment ->
-        val content = comment.content.lineSequence().filter(String::isNotBlank).joinToString(" ") { it.trim() }
-        FeaturedSongComment(comment.author, content)
+internal suspend fun fetchFeaturedSongComment(songId: String): FeaturedSongComment? = withContext(Dispatchers.IO) {
+    val neteaseId = songId.toLongOrNull()?.takeIf { it > 0 }
+    if (neteaseId != null) {
+        val hotComments = requestComments("R_SO_4_", neteaseId, limit = 1, offset = 0).optJSONArray("hotComments")
+        return@withContext parseComments(hotComments).firstOrNull()?.let { comment ->
+            val content = comment.content.lineSequence().filter(String::isNotBlank).joinToString(" ") { it.trim() }
+            FeaturedSongComment(comment.author, content)
+        }
     }
+    if (!SourceCatalog.hasSongComments(songId)) return@withContext null
+    val batch = SourceCatalog.songComments(songId, limit = 5, cursor = null)
+    val best = batch.popular.firstOrNull() ?: batch.recent.firstOrNull() ?: return@withContext null
+    val content = best.content.lineSequence().filter(String::isNotBlank).joinToString(" ") { it.trim() }
+    FeaturedSongComment(best.author, content)
 }
 
 private fun requestComments(kind: String, id: Long, limit: Int, offset: Int) =

@@ -46,25 +46,30 @@ internal fun CuratedPage(
     onPlaylist: (Playlist) -> Unit,
     active: Boolean = true,
     bottomContentPadding: Dp = 0.dp,
+    mode: MusicSourceMode = MusicSourceMode.Netease,
     browseActions: (@Composable () -> Unit)? = null,
 ) {
-    var category by rememberSaveable { mutableStateOf<String?>(null) }
+    var category by rememberSaveable(mode) { mutableStateOf<String?>(null) }
+    var categoryKey by rememberSaveable(mode) { mutableStateOf<String?>(null) }
     val selected = category
+    val selectedKey = categoryKey ?: selected
     val back: () -> Unit = {
-        if (category == null) onBack() else category = null
+        if (category == null) onBack() else { category = null; categoryKey = null }
     }
     BackHandler(enabled = active && selected != null, onBack = back)
+    val adaptiveInfo = LocalWindowAdaptiveInfo.current
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val gutter = if (maxWidth < 360.dp) 12.dp else 16.dp
-        val columnGap = if (maxWidth < 360.dp) 12.dp else 20.dp
-        Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+        val gutter = if (maxWidth < 360.dp) 12.dp else adaptiveInfo.horizontalMargin
+        val columnGap = if (maxWidth < 360.dp) 12.dp else if (adaptiveInfo.isMediumWidthOrLarger) 20.dp else 16.dp
+        Column(Modifier.widthIn(max = adaptiveInfo.contentMaxWidth).fillMaxSize().fadeOnScreenChange(selected)) {
             if (browseActions == null || selected != null) {
                 PageHeading(selected ?: "精品歌单", back)
             }
-            key(selected) {
+            key(mode, selectedKey) {
+                val initialCursor = if (mode == MusicSourceMode.Kugou) 1L else 0L
                 var categories by remember { mutableStateOf(emptyList<CuratedCategory>()) }
                 var playlists by remember { mutableStateOf(emptyList<Playlist>()) }
-                var cursor by remember { mutableStateOf<Long?>(0L) }
+                var cursor by remember { mutableStateOf<Long?>(initialCursor) }
                 var loading by remember { mutableStateOf(true) }
                 var error by remember { mutableStateOf<String?>(null) }
                 var requestNumber by remember { mutableIntStateOf(0) }
@@ -78,12 +83,12 @@ internal fun CuratedPage(
 
                 LaunchedEffect(requestNumber) {
                     try {
-                        if (selected == null) {
-                            categories = CuratedCatalog.categories()
+                        if (selectedKey == null) {
+                            categories = CuratedCatalog.categories(mode)
                         } else {
                             val next = cursor ?: return@LaunchedEffect
-                            val page = CuratedCatalog.playlists(selected, next)
-                            playlists = (playlists + page.playlists).distinctBy(Playlist::id)
+                            val page = CuratedCatalog.playlists(selectedKey, next, mode)
+                            playlists = (playlists + page.playlists).distinctBy(Playlist::route)
                             cursor = page.nextCursor
                         }
                     } catch (failure: CancellationException) {
@@ -96,7 +101,7 @@ internal fun CuratedPage(
                 }
 
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Adaptive(minSize = if (adaptiveInfo.isLargeWidthOrLarger) 180.dp else 156.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp + bottomContentPadding),
                     horizontalArrangement = Arrangement.spacedBy(columnGap),
@@ -105,15 +110,19 @@ internal fun CuratedPage(
                     if (selected == null) {
                         if (browseActions != null) item(span = { GridItemSpan(maxLineSpan) }) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("精品歌单", style = MaterialTheme.typography.headlineLarge)
+                                Text(if (mode == MusicSourceMode.Netease) "精品歌单" else "${mode.label} · 歌单",
+                                    style = MaterialTheme.typography.headlineLarge)
                                 browseActions()
                             }
                         }
-                        items(categories, key = CuratedCategory::title) { item ->
-                            CuratedCard(item.title, item.cover) { category = item.title }
+                        items(categories, key = CuratedCategory::key) { item ->
+                            CuratedCard(item.title, item.cover) {
+                                category = item.title
+                                categoryKey = item.key
+                            }
                         }
                     } else {
-                        items(playlists, key = Playlist::id) { item ->
+                        items(playlists, key = Playlist::route) { item ->
                             CuratedCard(item.title, item.cover) { onPlaylist(item) }
                         }
                     }

@@ -32,12 +32,12 @@ internal class DownloadStore(context: Context) {
     private val directory = File(app.filesDir, "downloaded-audio")
 
     suspend fun enqueue(song: Song): String? = withContext(Dispatchers.IO) {
-        if (song.id.toLongOrNull()?.let { it > 0 } != true || song.localUri != null) {
+        if (!SourceCatalog.onlineId(song.id) || song.localUri != null) {
             return@withContext "这首歌无需下载"
         }
         val manager = manager ?: return@withContext "系统下载服务不可用"
         synchronized(lock) { alreadyQueued(song.id) }?.let { return@withContext it }
-        val source = runCatching { Catalog.playbackUri(song.id, requireFull = true) }.getOrNull()
+        val source = runCatching { SourceCatalog.playbackUri(song.id, requireFull = true) }.getOrNull()
             ?: return@withContext "暂无可下载的完整音源，请检查账号权限与网络"
 
         synchronized(lock) {
@@ -50,6 +50,7 @@ internal class DownloadStore(context: Context) {
                     .setDescription(song.artist)
                     .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, "${UUID.randomUUID()}.audio")
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                SourceCatalog.headers(song.id).forEach { (name, value) -> request.addRequestHeader(name, value) }
                 val downloadId = manager.enqueue(request)
                 if (!save(Record(song, downloadId, System.currentTimeMillis()))) {
                     manager.remove(downloadId)
@@ -140,7 +141,7 @@ internal class DownloadStore(context: Context) {
     private fun finish(record: Record): DownloadEntry {
         val manager = manager ?: return DownloadEntry(record.song, DownloadStatus.Failed, error = "系统下载服务不可用")
         val destination = audioFile(record.song.id)
-        val temp = File(directory, "${record.song.id}.partial")
+        val temp = File(directory, "${destination.name}.partial")
         try {
             val mime = manager.getMimeTypeForDownloadedFile(record.downloadId)?.substringBefore(';')?.lowercase()
             if (mime != null && !mime.startsWith("audio/") &&
@@ -166,16 +167,22 @@ internal class DownloadStore(context: Context) {
         }
     }
 
-    private fun audioFile(songId: String) = File(directory, "$songId.audio")
+    private fun audioFile(songId: String): File {
+        val name = if (songId.toLongOrNull()?.let { it > 0 } == true) songId else
+            java.security.MessageDigest.getInstance("SHA-256").digest(songId.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+        return File(directory, "$name.audio")
+    }
 
     private fun read(songId: String): Record? {
-        if (songId.toLongOrNull()?.let { it > 0 } != true) return null
+        if (!SourceCatalog.onlineId(songId)) return null
         val value = records.getString(songId, null) ?: return null
         return runCatching {
             val row = JSONObject(value)
             val song = Song(songId, row.getString("title"), row.getString("artist"),
                 row.optString("album"), row.optString("cover"),
-                artistId = row.optLong("artistId"), albumId = row.optLong("albumId"))
+                artistId = row.optLong("artistId"), albumId = row.optLong("albumId"),
+                artistKey = row.optString("artistKey"), albumKey = row.optString("albumKey"))
             Record(song, row.getLong("downloadId"), row.getLong("startedAt"),
                 row.optString("error").takeIf(String::isNotBlank))
         }.getOrNull()
@@ -186,6 +193,7 @@ internal class DownloadStore(context: Context) {
         val row = JSONObject().put("title", song.title).put("artist", song.artist)
             .put("album", song.album).put("cover", song.cover)
             .put("artistId", song.artistId).put("albumId", song.albumId)
+            .put("artistKey", song.artistKey).put("albumKey", song.albumKey)
             .put("downloadId", record.downloadId).put("startedAt", record.startedAt).put("error", record.error)
         return records.edit().putString(song.id, row.toString()).commit()
     }

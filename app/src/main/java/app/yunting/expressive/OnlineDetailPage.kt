@@ -5,14 +5,19 @@ package app.yunting.expressive
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,8 +28,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.time.LocalDate
 
-private data class DetailLink(val title: String, val route: String, val cover: String = "")
-private data class OnlineDetail(
+internal data class DetailLink(val title: String, val route: String, val cover: String = "")
+internal data class OnlineDetail(
     val title: String,
     val subtitle: String = "",
     val cover: String = "",
@@ -39,24 +44,20 @@ internal fun OnlineDetailPage(
     onOpen: (String) -> Unit, onChoose: (List<Song>, Int) -> Unit,
 ) {
     val parts = route.split('/')
-    if (parts.size == 3 && parts[0] == "comments") {
-        parts[2].toLongOrNull()?.let { id ->
-            CommentsPage(parts[1], id, onBack) { onOpen("profile/$it") }
-        }
-        return
-    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val downloads = remember(context) { DownloadStore(context) }
     var feedback by remember(route) { mutableStateOf<String?>(null) }
     var saving by remember(route) { mutableStateOf(false) }
     val detail = rememberRequest(route) { loadDetail(parts, now) }
+    val bottomContentPadding = LocalFloatingDockPadding.current
     Column(Modifier.fillMaxSize()) {
         PageHeading(detail.value?.title ?: "详情", onBack)
         RequestContent(detail) { item ->
+            val songKeys = remember(item.songs) { item.songs.itemKeys() }
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                contentPadding = detailListPadding(bottomContentPadding, top = 0.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (item.cover.isNotBlank() || item.subtitle.isNotBlank()) item {
@@ -97,8 +98,7 @@ internal fun OnlineDetailPage(
                 }
                 if (item.songs.isNotEmpty()) {
                     item { Text("歌曲", style = MaterialTheme.typography.titleLarge) }
-                    items(item.songs.size) { index ->
-                        val song = item.songs[index]
+                    itemsIndexed(item.songs, key = { index, _ -> songKeys[index] }, contentType = { _, _ -> "song" }) { index, song ->
                         SongCard(song, now?.id == song.id, ready) { onChoose(item.songs, index) }
                     }
                 }
@@ -111,34 +111,22 @@ internal fun OnlineDetailPage(
 }
 
 private fun loadDetail(parts: List<String>, now: Song?): OnlineDetail {
-    val id = parts.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException()
+    val rawKey = android.net.Uri.decode(parts.drop(1).joinToString("/")).takeIf(String::isNotBlank) ?: throw IOException()
     return when (parts.first()) {
-        "playlist" -> {
-            val response = Catalog.request("/api/playlist/detail", "id" to id.toString())
-            val list = (response.optJSONObject("playlist") ?: response.optJSONObject("result")) ?: throw IOException()
-            OnlineDetail(list.optString("name"), list.text("description"), cover(list, "coverImgUrl"),
-                Catalog.songs(list.optJSONArray("tracks")), listOf(DetailLink("评论", "comments/A_PL_0_/$id")))
-        }
-        "album" -> {
-            val data = Catalog.request("/api/v1/album/$id")
-            val album = data.getJSONObject("album")
-            val artists = parseSongArtists(album.optJSONArray("artists")).ifEmpty {
-                parseSongArtists(JSONArray().put(album.optJSONObject("artist")))
-            }
-            OnlineDetail(album.optString("name"), album.text("description"), cover(album, "picUrl"),
-                Catalog.songs(data.optJSONArray("songs") ?: album.optJSONArray("songs")),
-                artists.map(::artistLink) + DetailLink("评论", "comments/R_AL_3_/$id"))
-        }
+        "playlist" -> SourceCatalog.playlistDetail(rawKey)
+        "album" -> SourceCatalog.albumDetail(rawKey)
         "profile" -> {
+            val id = rawKey.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException()
             val profile = Catalog.request("/api/v1/user/detail/$id").getJSONObject("profile")
             val playlists = runCatching { Catalog.userPlaylists(id) }.getOrDefault(emptyList())
             OnlineDetail(profile.optString("nickname"), profile.text("signature"), cover(profile, "avatarUrl"),
                 links = listOf(
                     DetailLink("关注 · ${profile.optInt("follows")}", "following/$id"),
                     DetailLink("粉丝 · ${profile.optInt("followeds")}", "followers/$id"),
-                ) + playlists.map { DetailLink(it.title, "playlist/${it.id}", it.cover) })
+                ) + playlists.map { DetailLink(it.title, it.route, it.cover) })
         }
         "following", "followers" -> {
+            val id = rawKey.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException()
             val follows = parts.first() == "following"
             val response = Catalog.request("/api/user/${if (follows) "getfollows" else "getfolloweds"}/$id",
                 "limit" to "50", "offset" to "0")
@@ -149,32 +137,64 @@ private fun loadDetail(parts: List<String>, now: Song?): OnlineDetail {
             }.distinctBy(DetailLink::route))
         }
         "song" -> {
-            val song = runCatching {
-                Catalog.songs(Catalog.request("/api/song/detail", "ids" to "[$id]").optJSONArray("songs")).firstOrNull()
-            }.getOrNull() ?: now?.takeIf { it.id == id.toString() } ?: throw IOException()
+            val neteaseId = rawKey.toLongOrNull()?.takeIf { it > 0 }
+            val song = when {
+                neteaseId != null -> runCatching {
+                    Catalog.songs(Catalog.request("/api/song/detail", "ids" to "[$neteaseId]").optJSONArray("songs")).firstOrNull()
+                }.getOrNull() ?: now?.takeIf { it.id == rawKey }
+                rawKey.startsWith("qq:") -> runCatching { QqMusicBackend.songDetail(rawKey) }.getOrNull()
+                    ?: now?.takeIf { it.id == rawKey }
+                rawKey.startsWith("kugou:") -> runCatching { PlatformCatalog.kugouSongDetail(rawKey) }.getOrNull()
+                    ?: now?.takeIf { it.id == rawKey }
+                rawKey.startsWith("qishui:") -> runCatching { QishuiMusicBackend.songDetail(rawKey) }.getOrNull()
+                    ?: now?.takeIf { it.id == rawKey }
+                else -> now?.takeIf { it.id == rawKey }
+            } ?: throw IOException()
+            val sourceLabel = SourceCatalog.source(song.id)?.label
+            val subtitle = listOfNotNull(song.artist.takeIf(String::isNotBlank), song.album.takeIf(String::isNotBlank), sourceLabel)
+                .joinToString(" · ")
+            val albumRoute = when {
+                song.albumKey.isNotBlank() -> "album/${android.net.Uri.encode(song.albumKey)}"
+                song.albumId > 0 -> "album/${song.albumId}"
+                else -> null
+            }
             val links = buildList {
                 addAll(song.creditsOrLegacy().map(::artistLink))
-                if (song.albumId > 0) add(DetailLink("专辑 · ${song.album}", "album/${song.albumId}"))
-                add(DetailLink("评论", "comments/R_SO_4_/$id"))
+                if (albumRoute != null) add(DetailLink(song.album.takeIf(String::isNotBlank)?.let { "专辑 · $it" } ?: "查看专辑", albumRoute))
+                if (SourceCatalog.hasSongComments(song.id)) {
+                    add(DetailLink("评论", "song-comments/${android.net.Uri.encode(song.id)}"))
+                }
             }
-            OnlineDetail(song.title, song.artist, song.cover, links = links, download = song)
+            OnlineDetail(
+                title = song.title,
+                subtitle = subtitle,
+                cover = song.cover,
+                links = links,
+                download = song.takeIf { SourceCatalog.onlineId(it.id) && it.localUri == null && !it.id.startsWith("js:") },
+            )
         }
         else -> throw IOException()
     }
 }
 
-private fun artistLink(artist: SongArtist) = DetailLink("歌手 · ${artist.name}", "artist/${artist.id}")
+private fun artistLink(artist: SongArtist) = DetailLink("歌手 · ${artist.name}", "artist/${android.net.Uri.encode(artist.key)}")
 
 private fun Song.creditsOrLegacy(): List<SongArtist> = artists.ifEmpty {
-    if (artistId > 0L) listOf(SongArtist(artistId, artist.substringBefore(" / ").ifBlank { "歌手" })) else emptyList()
+    when {
+        artistKey.isNotBlank() && artist.isNotBlank() -> listOf(SongArtist(0L, artist.substringBefore(" / "), artistKey))
+        artistId > 0L -> listOf(SongArtist(artistId, artist.substringBefore(" / ").ifBlank { "歌手" }))
+        else -> emptyList()
+    }
 }
 
 @Composable
-internal fun SongArtistsPage(songId: Long, now: Song?, onBack: () -> Unit, onOpenArtist: (Long) -> Unit) {
-    val matchingSong = now?.takeIf { it.id == songId.toString() }
+internal fun SongArtistsPage(songId: String, now: Song?, onBack: () -> Unit, onOpenArtist: (String) -> Unit) {
+    val bottomContentPadding = LocalFloatingDockPadding.current
+    val matchingSong = now?.takeIf { it.id == songId }
     val request = rememberRequest(songId) {
         matchingSong?.artists?.takeIf { it.isNotEmpty() } ?: try {
-            Catalog.songCredits(songId).ifEmpty { matchingSong?.creditsOrLegacy().orEmpty() }
+            val seed = matchingSong ?: Song(songId, "", "")
+            SourceCatalog.songCredits(seed).ifEmpty { matchingSong?.creditsOrLegacy().orEmpty() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -189,11 +209,11 @@ internal fun SongArtistsPage(songId: Long, now: Song?, onBack: () -> Unit, onOpe
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = detailListPadding(bottomContentPadding, top = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(artists, key = SongArtist::id) { artist ->
-                        OutlinedCard(onClick = { onOpenArtist(artist.id) }, modifier = Modifier.fillMaxWidth(),
+                    items(artists, key = SongArtist::key) { artist ->
+                        OutlinedCard(onClick = { onOpenArtist(artist.key) }, modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.large) {
                             Row(
                                 Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -216,6 +236,7 @@ internal fun DailyHistoryPage(
     account: Account?, date: String?, ready: Boolean, selected: String?, onBack: () -> Unit,
     onDate: (String) -> Unit, onChoose: (List<Song>, Int) -> Unit,
 ) {
+    val bottomContentPadding = LocalFloatingDockPadding.current
     Column(Modifier.fillMaxSize()) {
         PageHeading(date ?: "历史推荐", onBack)
         if (account == null) {
@@ -234,7 +255,7 @@ internal fun DailyHistoryPage(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = detailListPadding(bottomContentPadding, top = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(days, key = { it.toString() }) { day ->
@@ -252,25 +273,113 @@ internal fun DailyHistoryPage(
                     .getJSONObject("data").optJSONArray("songs"))
             }
             RequestContent(tracks) { songs ->
-                Songs(songs, selected, ready, false, null, "当天暂无推荐曲目") { onChoose(songs, it) }
+                Songs(songs, selected, ready, false, null, "当天暂无推荐曲目", bottomContentPadding) { onChoose(songs, it) }
             }
         }
     }
 }
 
 @Composable
-internal fun ListeningPage(account: Account?, onBack: () -> Unit, onLogin: () -> Unit) {
+internal fun ListeningPage(
+    account: Account?,
+    onBack: () -> Unit,
+    bottomContentPadding: Dp = 0.dp,
+    onLogin: () -> Unit,
+) {
     Column(Modifier.fillMaxSize()) {
         PageHeading("听歌数据", onBack)
         if (account == null) {
             FilledTonalButton(onClick = onLogin, modifier = Modifier.padding(horizontal = 16.dp)) { Text("登录后查看") }
-        } else {
-            val stats = rememberRequest(account.id) { Catalog.listeningDuration() }
-            RequestContent(stats) { seconds ->
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = MaterialTheme.shapes.large) {
-                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("累计收听", style = MaterialTheme.typography.titleMedium)
-                        Text("${seconds / 3_600} 小时 ${seconds / 60 % 60} 分钟", style = MaterialTheme.typography.headlineMedium)
+            return@Column
+        }
+
+        var period by rememberSaveable(account.id) { mutableStateOf(ListeningPeriod.History) }
+        var weekRequested by rememberSaveable(account.id) { mutableStateOf(false) }
+        val duration = rememberRequest(account.id) { Catalog.listeningDuration() }
+        val profile = rememberRequest(account.id) { Catalog.profileStats(account.id) }
+        val history = rememberRequest(account.id) { Catalog.listeningCounts(account.id) }
+        val week = if (weekRequested || period == ListeningPeriod.Week) rememberRequest(account.id) {
+            Catalog.listeningCounts(account.id, period = ListeningPeriod.Week)
+        } else null
+        val ranking = if (period == ListeningPeriod.Week) requireNotNull(week) else history
+        val tracks = remember(ranking.value) {
+            ranking.value.orEmpty().sortedByDescending(ListeningCount::count)
+        }
+        val playCount = remember(tracks) { tracks.sumOf(ListeningCount::count) }
+        val topArtists = remember(tracks) {
+            tracks.flatMap { record -> record.song.artists.map { artist -> artist to record.count } }
+                .groupBy { it.first.id }.values.map { credits ->
+                    credits.first().first.name to credits.sumOf { it.second }
+                }
+                .sortedByDescending { it.second }
+                .take(3)
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = detailListPadding(bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item("listening-duration") {
+                ListeningMetric("累计收听时长", duration) { seconds ->
+                    "${seconds / 3_600} 小时 ${seconds / 60 % 60} 分钟"
+                }
+            }
+            item("listening-total") {
+                ListeningMetric("累计听歌", profile) { stats ->
+                    stats.listenedSongs?.let { "$it 首" } ?: "暂无统计"
+                }
+            }
+            item("listening-range") {
+                Text("收听榜单", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
+                SecondaryTabRow(selectedTabIndex = period.ordinal) {
+                    ListeningPeriod.entries.forEach { range ->
+                        Tab(
+                            selected = period == range,
+                            onClick = {
+                                if (range == ListeningPeriod.Week) weekRequested = true
+                                period = range
+                            },
+                            text = { Text(range.label) },
+                        )
+                    }
+                }
+            }
+            if (ranking.value == null) {
+                item("listening-ranking-status") { ListeningRequestStatus(ranking, "暂时无法加载收听榜单") }
+            } else if (tracks.isEmpty()) {
+                item("listening-empty") {
+                    Text("这一时段暂无收听记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                item("listening-ranking-summary") {
+                    Text(
+                        "榜单包含 ${tracks.size} 首歌，共收听 $playCount 次",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                item("listening-top-songs") {
+                    Text("最常听的歌曲", style = MaterialTheme.typography.titleMedium)
+                }
+                items(tracks.take(8), key = { entry -> "${period.name}:${entry.song.id}" }) { entry ->
+                    ListItem(
+                        headlineContent = { Text(entry.song.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(entry.song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingContent = { Cover(entry.song.cover, Modifier.size(40.dp), 10, Icons.Rounded.MusicNote) },
+                        trailingContent = { Text("${entry.count} 次") },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+                if (topArtists.isNotEmpty()) item("listening-top-artists") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("榜单中最常听的歌手", style = MaterialTheme.typography.titleMedium)
+                        topArtists.forEach { (name, count) ->
+                            ListItem(
+                                headlineContent = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                trailingContent = { Text("$count 次") },
+                            )
+                        }
                     }
                 }
             }
@@ -278,10 +387,39 @@ internal fun ListeningPage(account: Account?, onBack: () -> Unit, onLogin: () ->
     }
 }
 
-private data class RequestState<T>(val value: T?, val failed: Boolean, val retry: () -> Unit)
+@Composable
+private fun <T : Any> ListeningMetric(
+    title: String,
+    request: RequestState<T>,
+    display: (T) -> String,
+) {
+    Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            val value = request.value
+            if (value == null) ListeningRequestStatus(request, "暂时无法读取$title")
+            else Text(display(value), style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
 
 @Composable
-private fun <T : Any> rememberRequest(key: Any, load: () -> T): RequestState<T> {
+private fun ListeningRequestStatus(request: RequestState<*>, failure: String) {
+    if (request.failed) {
+        Text(failure, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = request.retry) { Text("重试") }
+    } else {
+        LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+    }
+}
+
+private fun detailListPadding(bottomContentPadding: Dp, top: Dp = 8.dp) =
+    PaddingValues(start = 16.dp, top = top, end = 16.dp, bottom = 16.dp + bottomContentPadding)
+
+internal data class RequestState<T>(val value: T?, val failed: Boolean, val retry: () -> Unit)
+
+@Composable
+internal fun <T : Any> rememberRequest(key: Any, load: () -> T): RequestState<T> {
     var value by remember(key) { mutableStateOf<T?>(null) }
     var failed by remember(key) { mutableStateOf(false) }
     var attempt by remember(key) { mutableIntStateOf(0) }

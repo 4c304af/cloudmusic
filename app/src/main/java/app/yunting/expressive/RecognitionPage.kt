@@ -12,6 +12,8 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -169,7 +171,7 @@ internal fun RecognitionPage(
     }
     BackHandler(enabled = showHistory) { showHistory = false }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().fadeOnScreenChange(showHistory)) {
         if (showHistory) {
             PageHeading("识曲历史", onBack = { showHistory = false })
         } else {
@@ -179,10 +181,12 @@ internal fun RecognitionPage(
                 }
             }
         }
+        val adaptiveInfo = LocalWindowAdaptiveInfo.current
+        val margin = adaptiveInfo.horizontalMargin
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
-                Modifier.widthIn(max = 620.dp).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
+                Modifier.widthIn(max = adaptiveInfo.contentMaxWidth.coerceAtMost(720.dp)).fillMaxWidth(),
+                contentPadding = PaddingValues(start = margin, end = margin, top = 4.dp, bottom = 20.dp + LocalFloatingDockPadding.current),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (showHistory) {
@@ -195,7 +199,7 @@ internal fun RecognitionPage(
                         Surface(
                             shape = MaterialTheme.shapes.extraLarge,
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().animateContentSize(tween(180)),
                         ) {
                             Column(
                                 Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
